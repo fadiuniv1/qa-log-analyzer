@@ -57,7 +57,7 @@ python analyzer.py sample.log --summary --levels WARN,INFO
 Custom exit codes:
 
 ```bash
-python analyzer.py sample.log --summary --exit-codes ERROR=2,CRITICAL=3
+python analyzer.py sample.log --summary --exit-codes ERROR=1,CRITICAL=3
 ```
 
 ### JSON output
@@ -116,7 +116,7 @@ python analyzer.py build.log --summary --format json > report.json
 Use `--exit-codes` to choose which levels fail the job and with which status:
 
 ```bash
-python analyzer.py build.log --summary --exit-codes ERROR=1,CRITICAL=2
+python analyzer.py build.log --summary --exit-codes ERROR=1,CRITICAL=3
 ```
 
 Exit codes must be between 0 and 255 and must name a level included in the summary. Status `2` is reserved for invalid arguments or unreadable input; any other configured status comes only from matched log levels.
