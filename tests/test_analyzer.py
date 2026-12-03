@@ -4,12 +4,17 @@ from analyzer import (
     group_messages,
     file_stats,
     _parse_exit_codes,
+    _parse_dt_arg,
     _schema_for,
     _format_table,
+    main,
 )
+import sys
 import tempfile
 import os
 from datetime import datetime
+
+import pytest
 
 
 def _tempfile_with(content: str) -> str:
@@ -131,10 +136,50 @@ def test_time_filtering_and_untimestamped():
         os.remove(path)
 
 
+def test_timezone_aware_bounds_do_not_crash():
+    content = (
+        "2026-02-16 10:00:00 INFO a\n"
+        "2026-02-17 10:00:00 ERROR b\n"
+    )
+    path = _tempfile_with(content)
+    try:
+        since = _parse_dt_arg("2026-02-17T00:00:00+02:00")
+        until = _parse_dt_arg("2026-02-17T23:59:59+02:00")
+        assert since.tzinfo is None
+        assert until.tzinfo is None
+        assert count_pattern(path, "ERROR", since=since, until=until) == 1
+    finally:
+        os.remove(path)
+
+
+def test_group_line_numbers_are_physical_lines_when_filtered():
+    content = (
+        "2026-02-16 10:00:00 INFO a\n"
+        "2026-02-16 11:00:00 INFO b\n"
+        "2026-02-17 10:00:00 ERROR broken\n"
+        "2026-02-17 11:00:00 ERROR broken\n"
+    )
+    path = _tempfile_with(content)
+    try:
+        since = datetime.fromisoformat("2026-02-17T00:00:00")
+        groups = group_messages(path, since=since)
+        assert len(groups) == 1
+        count, _sample, first_line, last_line = groups[0]
+        assert count == 2
+        assert (first_line, last_line) == (3, 4)
+    finally:
+        os.remove(path)
+
+
 def test_parse_exit_codes():
-    mapping = _parse_exit_codes("ERROR=2,CRITICAL=3")
-    assert mapping["ERROR"] == 2
+    mapping = _parse_exit_codes("ERROR=1,CRITICAL=3")
+    assert mapping["ERROR"] == 1
     assert mapping["CRITICAL"] == 3
+
+
+def test_reserved_exit_code_two_is_rejected():
+    with pytest.raises(ValueError, match="reserved"):
+        _parse_exit_codes("ERROR=2")
 
 
 def test_schema_group_shape():
@@ -150,3 +195,48 @@ def test_format_table_basic():
     assert "b" in lines[0]
     assert "1" in lines[2]
     assert "two" in lines[2]
+
+
+def test_missing_file_is_a_clean_error(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["log-analyzer", "does-not-exist.log"])
+    assert main() == 2
+    assert "Cannot read log file" in capsys.readouterr().err
+
+
+def test_invalid_exit_codes_are_rejected(monkeypatch, capsys):
+    path = _tempfile_with("ERROR x\n")
+    try:
+        monkeypatch.setattr(sys, "argv", ["log-analyzer", path, "--summary", "--exit-codes", "ERROR=300"])
+        assert main() == 2
+        assert "between 0 and 255" in capsys.readouterr().err
+
+        monkeypatch.setattr(sys, "argv", ["log-analyzer", path, "--summary", "--exit-codes", "NOPE=5"])
+        assert main() == 2
+        assert "NOPE" in capsys.readouterr().err
+
+        monkeypatch.setattr(sys, "argv", ["log-analyzer", path, "--summary", "--exit-codes", "ERROR=2"])
+        assert main() == 2
+        assert "reserved" in capsys.readouterr().err
+    finally:
+        os.remove(path)
+
+
+def test_schema_still_validates_exit_codes(monkeypatch, capsys):
+    path = _tempfile_with("ERROR x\n")
+    try:
+        monkeypatch.setattr(sys, "argv", ["log-analyzer", path, "--summary", "--schema", "--exit-codes", "bad"])
+        assert main() == 2
+        assert "--exit-codes" in capsys.readouterr().err
+    finally:
+        os.remove(path)
+
+
+def test_group_flags_must_be_positive(monkeypatch, capsys):
+    path = _tempfile_with("ERROR x\n")
+    try:
+        for flag in ("--top", "--min-count"):
+            monkeypatch.setattr(sys, "argv", ["log-analyzer", path, "--group", flag, "0"])
+            assert main() == 2
+        assert "at least 1" in capsys.readouterr().err
+    finally:
+        os.remove(path)

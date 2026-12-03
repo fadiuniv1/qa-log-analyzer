@@ -12,6 +12,19 @@ __version__ = "0.2.0"
 DEFAULT_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
 
 
+def _read_error(path: str) -> Optional[str]:
+    """Return a user-facing message when a log file cannot be opened."""
+    if path == "-":
+        return None
+    try:
+        with open(path, "r", encoding="utf-8", errors="ignore"):
+            pass
+    except OSError as exc:
+        detail = exc.strerror or str(exc)
+        return f"Cannot read log file {path!r}: {detail}"
+    return None
+
+
 class _MissingShtabAction(argparse.Action):
     """Give a useful error when completions are requested without shtab."""
 
@@ -49,7 +62,49 @@ def _parse_dt_arg(value: str) -> datetime:
         normalized = normalized.replace(" ", "T", 1)
     if "/" in normalized and "T" not in normalized:
         normalized = normalized.replace("/", "-")
-    return datetime.fromisoformat(normalized)
+    parsed = datetime.fromisoformat(normalized)
+    # Log timestamps are parsed without a timezone. Convert an aware CLI value
+    # to the same local wall clock so the comparison never mixes naive and
+    # aware datetimes.
+    if parsed.tzinfo is not None:
+        parsed = parsed.astimezone().replace(tzinfo=None)
+    return parsed
+
+
+def iter_lines_numbered(
+    path: str,
+    since: Optional[datetime] = None,
+    until: Optional[datetime] = None,
+    include_untimestamped: bool = False,
+):
+    """Yield ``(physical_line_number, line)`` pairs.
+
+    The number is the position in the source file, so it stays meaningful when
+    ``--since``/``--until`` drop lines.
+    """
+    if path == "-":
+        source = sys.stdin
+    else:
+        source = open(path, "r", encoding="utf-8", errors="ignore")
+    try:
+        for number, raw in enumerate(source, start=1):
+            line = raw.rstrip("\n")
+            if since is None and until is None:
+                yield number, line
+                continue
+            ts = _extract_timestamp(line)
+            if ts is None:
+                if include_untimestamped:
+                    yield number, line
+                continue
+            if since is not None and ts < since:
+                continue
+            if until is not None and ts > until:
+                continue
+            yield number, line
+    finally:
+        if source is not sys.stdin:
+            source.close()
 
 
 def iter_lines(
@@ -58,29 +113,10 @@ def iter_lines(
     until: Optional[datetime] = None,
     include_untimestamped: bool = False,
 ):
-    if path == "-":
-        source = sys.stdin
-    else:
-        source = open(path, "r", encoding="utf-8", errors="ignore")
-    try:
-        for raw in source:
-            line = raw.rstrip("\n")
-            if since is None and until is None:
-                yield line
-                continue
-            ts = _extract_timestamp(line)
-            if ts is None:
-                if include_untimestamped:
-                    yield line
-                continue
-            if since is not None and ts < since:
-                continue
-            if until is not None and ts > until:
-                continue
-            yield line
-    finally:
-        if source is not sys.stdin:
-            source.close()
+    for _number, line in iter_lines_numbered(
+        path, since=since, until=until, include_untimestamped=include_untimestamped
+    ):
+        yield line
 
 
 def _compile_keyword(pattern: str, use_regex: bool, ignore_case: bool, whole_word: bool) -> re.Pattern:
@@ -188,8 +224,8 @@ def group_messages(
     samples = {}
     first_seen = {}
     last_seen = {}
-    for i, raw in enumerate(
-        iter_lines(path, since=since, until=until, include_untimestamped=include_untimestamped), start=1
+    for i, raw in iter_lines_numbered(
+        path, since=since, until=until, include_untimestamped=include_untimestamped
     ):
         key = _normalize_line(raw)
         if not key:
@@ -249,8 +285,10 @@ def _parse_exit_codes(raw: str) -> dict:
             code_value = int(code.strip())
         except ValueError as exc:
             raise ValueError("exit code must be an integer") from exc
-        if code_value < 0:
-            raise ValueError("exit code must be non-negative")
+        if not 0 <= code_value <= 255:
+            raise ValueError("exit code must be between 0 and 255")
+        if code_value == 2:
+            raise ValueError("exit code 2 is reserved for invalid arguments")
         mapping[level] = code_value
     if not mapping:
         raise ValueError("exit codes cannot be empty")
@@ -361,7 +399,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--format",
         choices=("text", "json", "table"),
         default="text",
-        help="Output format preset (text, json, table). Overrides --json.",
+        help="Output format preset (text, json, table). Cannot be combined with --json.",
     )
     p.add_argument("--json", action="store_true", help="Output as JSON (useful for automation/CI)")
 
@@ -392,6 +430,24 @@ def main() -> int:
         print("Cannot combine --format with --json", file=sys.stderr)
         return 2
     format_mode = "json" if args.json else args.format
+    if args.top < 1:
+        print("--top must be at least 1", file=sys.stderr)
+        return 2
+    if args.min_count < 1:
+        print("--min-count must be at least 1", file=sys.stderr)
+        return 2
+    exit_codes = None
+    if args.exit_codes:
+        try:
+            exit_codes = _parse_exit_codes(args.exit_codes)
+        except ValueError as exc:
+            print(f"Invalid --exit-codes value: {exc}", file=sys.stderr)
+            return 2
+    if not args.schema:
+        read_error = _read_error(args.logfile)
+        if read_error:
+            print(read_error, file=sys.stderr)
+            return 2
     since = None
     until = None
     if args.since:
@@ -448,6 +504,11 @@ def main() -> int:
             except ValueError as exc:
                 print(f"Invalid levels: {exc}", file=sys.stderr)
                 return 2
+        if exit_codes:
+            unknown = [level for level in exit_codes if level not in levels]
+            if unknown:
+                print(f"Invalid --exit-codes level(s): {', '.join(unknown)}", file=sys.stderr)
+                return 2
         result = severity_summary(
             args.logfile,
             levels=levels,
@@ -464,12 +525,7 @@ def main() -> int:
             for k, v in result.items():
                 print(f"{k}: {v}")
         # exit code: configurable by level, default ERROR/CRITICAL -> 1
-        if args.exit_codes:
-            try:
-                exit_codes = _parse_exit_codes(args.exit_codes)
-            except ValueError as exc:
-                print(f"Invalid --exit-codes value: {exc}", file=sys.stderr)
-                return 2
+        if exit_codes:
             matched = [code for level, code in exit_codes.items() if result.get(level, 0) > 0]
             return max(matched) if matched else 0
         return 0 if (result.get("ERROR", 0) == 0 and result.get("CRITICAL", 0) == 0) else 1
