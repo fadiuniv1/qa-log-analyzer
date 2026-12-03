@@ -12,6 +12,19 @@ __version__ = "0.2.0"
 DEFAULT_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
 
 
+def _read_error(path: str) -> Optional[str]:
+    """Return a user-facing message when a log file cannot be opened."""
+    if path == "-":
+        return None
+    try:
+        with open(path, "r", encoding="utf-8", errors="ignore"):
+            pass
+    except OSError as exc:
+        detail = exc.strerror or str(exc)
+        return f"Cannot read log file {path!r}: {detail}"
+    return None
+
+
 class _MissingShtabAction(argparse.Action):
     """Give a useful error when completions are requested without shtab."""
 
@@ -249,8 +262,8 @@ def _parse_exit_codes(raw: str) -> dict:
             code_value = int(code.strip())
         except ValueError as exc:
             raise ValueError("exit code must be an integer") from exc
-        if code_value < 0:
-            raise ValueError("exit code must be non-negative")
+        if not 0 <= code_value <= 255:
+            raise ValueError("exit code must be between 0 and 255")
         mapping[level] = code_value
     if not mapping:
         raise ValueError("exit codes cannot be empty")
@@ -392,6 +405,24 @@ def main() -> int:
         print("Cannot combine --format with --json", file=sys.stderr)
         return 2
     format_mode = "json" if args.json else args.format
+    if args.top < 1:
+        print("--top must be at least 1", file=sys.stderr)
+        return 2
+    if args.min_count < 1:
+        print("--min-count must be at least 1", file=sys.stderr)
+        return 2
+    exit_codes = None
+    if args.exit_codes:
+        try:
+            exit_codes = _parse_exit_codes(args.exit_codes)
+        except ValueError as exc:
+            print(f"Invalid --exit-codes value: {exc}", file=sys.stderr)
+            return 2
+    if not args.schema:
+        read_error = _read_error(args.logfile)
+        if read_error:
+            print(read_error, file=sys.stderr)
+            return 2
     since = None
     until = None
     if args.since:
@@ -448,6 +479,11 @@ def main() -> int:
             except ValueError as exc:
                 print(f"Invalid levels: {exc}", file=sys.stderr)
                 return 2
+        if exit_codes:
+            unknown = [level for level in exit_codes if level not in levels]
+            if unknown:
+                print(f"Invalid --exit-codes level(s): {', '.join(unknown)}", file=sys.stderr)
+                return 2
         result = severity_summary(
             args.logfile,
             levels=levels,
@@ -464,12 +500,7 @@ def main() -> int:
             for k, v in result.items():
                 print(f"{k}: {v}")
         # exit code: configurable by level, default ERROR/CRITICAL -> 1
-        if args.exit_codes:
-            try:
-                exit_codes = _parse_exit_codes(args.exit_codes)
-            except ValueError as exc:
-                print(f"Invalid --exit-codes value: {exc}", file=sys.stderr)
-                return 2
+        if exit_codes:
             matched = [code for level, code in exit_codes.items() if result.get(level, 0) > 0]
             return max(matched) if matched else 0
         return 0 if (result.get("ERROR", 0) == 0 and result.get("CRITICAL", 0) == 0) else 1

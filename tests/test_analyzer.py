@@ -6,7 +6,9 @@ from analyzer import (
     _parse_exit_codes,
     _schema_for,
     _format_table,
+    main,
 )
+import sys
 import tempfile
 import os
 from datetime import datetime
@@ -150,3 +152,44 @@ def test_format_table_basic():
     assert "b" in lines[0]
     assert "1" in lines[2]
     assert "two" in lines[2]
+
+
+def test_missing_file_is_a_clean_error(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["log-analyzer", "does-not-exist.log"])
+    assert main() == 2
+    assert "Cannot read log file" in capsys.readouterr().err
+
+
+def test_invalid_exit_codes_are_rejected(monkeypatch, capsys):
+    path = _tempfile_with("ERROR x\n")
+    try:
+        monkeypatch.setattr(sys, "argv", ["log-analyzer", path, "--summary", "--exit-codes", "ERROR=300"])
+        assert main() == 2
+        assert "between 0 and 255" in capsys.readouterr().err
+
+        monkeypatch.setattr(sys, "argv", ["log-analyzer", path, "--summary", "--exit-codes", "NOPE=5"])
+        assert main() == 2
+        assert "NOPE" in capsys.readouterr().err
+    finally:
+        os.remove(path)
+
+
+def test_schema_still_validates_exit_codes(monkeypatch, capsys):
+    path = _tempfile_with("ERROR x\n")
+    try:
+        monkeypatch.setattr(sys, "argv", ["log-analyzer", path, "--summary", "--schema", "--exit-codes", "bad"])
+        assert main() == 2
+        assert "--exit-codes" in capsys.readouterr().err
+    finally:
+        os.remove(path)
+
+
+def test_group_flags_must_be_positive(monkeypatch, capsys):
+    path = _tempfile_with("ERROR x\n")
+    try:
+        for flag in ("--top", "--min-count"):
+            monkeypatch.setattr(sys, "argv", ["log-analyzer", path, "--group", flag, "0"])
+            assert main() == 2
+        assert "at least 1" in capsys.readouterr().err
+    finally:
+        os.remove(path)
