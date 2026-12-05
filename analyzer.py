@@ -160,6 +160,15 @@ def _compile_levels(levels: Iterable[str]) -> List[Tuple[str, re.Pattern]]:
     return compiled
 
 
+_SEVERITY_PRIORITY = {
+    "CRITICAL": 0, "FATAL": 0,
+    "ERROR": 1, "ERR": 1,
+    "WARNING": 2, "WARN": 2,
+    "INFO": 3,
+    "DEBUG": 4, "TRACE": 5,
+}
+
+
 def severity_summary(
     path: str,
     levels=DEFAULT_LEVELS,
@@ -170,11 +179,12 @@ def severity_summary(
     counts = Counter()
     compiled_levels = _compile_levels(levels)
     for line in iter_lines(path, since=since, until=until, include_untimestamped=include_untimestamped):
-        for lvl, rx in compiled_levels:
-            # conservative rule: match whole word level tokens
-            if rx.search(line):
-                counts[lvl] += 1
-                break
+        matched = [lvl for lvl, rx in compiled_levels if rx.search(line)]
+        if not matched:
+            continue
+        # When a line contains multiple level tokens, prefer the most severe one.
+        chosen = min(matched, key=lambda lvl: (_SEVERITY_PRIORITY.get(lvl.upper(), 99), levels.index(lvl) if lvl in levels else 99))
+        counts[chosen] += 1
     # return a stable dict with all levels (even if 0)
     return {lvl: int(counts.get(lvl, 0)) for lvl in levels}
 
