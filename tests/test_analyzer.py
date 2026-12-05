@@ -57,6 +57,16 @@ def test_severity_summary_counts_levels():
     finally:
         os.remove(path)
 
+def test_severity_summary_prefers_most_severe_token_on_ambiguous_line():
+    content = "2024-01-01 DEBUG also mentions ERROR on same line\n"
+    path = _tempfile_with(content)
+    try:
+        summary = severity_summary(path)
+        assert summary["DEBUG"] == 0
+        assert summary["ERROR"] == 1
+    finally:
+        os.remove(path)
+
 
 def test_regex_ignore_case():
     content = "INFO Start\nerror one\nError two\n"
