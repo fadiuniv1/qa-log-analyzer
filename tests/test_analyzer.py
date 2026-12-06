@@ -9,6 +9,7 @@ from analyzer import (
     _format_table,
     main,
 )
+import gzip
 import sys
 import tempfile
 import os
@@ -29,6 +30,32 @@ def test_count_keyword_default_like_error():
     path = _tempfile_with(content)
     try:
         assert count_pattern(path, "ERROR") == 2
+    finally:
+        os.remove(path)
+
+
+def test_gzipped_log_is_read_transparently():
+    import analyzer
+
+    fd, path = tempfile.mkstemp(suffix=".log.gz")
+    os.close(fd)
+    try:
+        with gzip.open(path, "wt", encoding="utf-8") as f:
+            f.write("INFO ok\nERROR one\nERROR two\n")
+        assert count_pattern(path, "ERROR") == 2
+        assert analyzer._read_error(path) is None
+    finally:
+        os.remove(path)
+
+
+def test_corrupt_gzip_reports_read_error():
+    import analyzer
+
+    fd, path = tempfile.mkstemp(suffix=".log.gz")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write("not really gzip")
+        assert analyzer._read_error(path) is not None
     finally:
         os.remove(path)
 

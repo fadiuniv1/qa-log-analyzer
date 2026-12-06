@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse
+import gzip
 import json
 import re
 import sys
@@ -12,15 +13,23 @@ __version__ = "0.2.0"
 DEFAULT_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
 
 
+def _open_log(path: str):
+    """Open a log path as text, transparently decompressing `.gz` files."""
+    if path.endswith(".gz"):
+        return gzip.open(path, "rt", encoding="utf-8", errors="ignore")
+    return open(path, "r", encoding="utf-8", errors="ignore")
+
+
 def _read_error(path: str) -> Optional[str]:
     """Return a user-facing message when a log file cannot be opened."""
     if path == "-":
         return None
     try:
-        with open(path, "r", encoding="utf-8", errors="ignore"):
-            pass
-    except OSError as exc:
-        detail = exc.strerror or str(exc)
+        with _open_log(path) as f:
+            # Read one byte so a corrupt gzip header fails here, not mid-scan.
+            f.read(1)
+    except (OSError, EOFError) as exc:
+        detail = getattr(exc, "strerror", None) or str(exc)
         return f"Cannot read log file {path!r}: {detail}"
     return None
 
@@ -85,7 +94,7 @@ def iter_lines_numbered(
     if path == "-":
         source = sys.stdin
     else:
-        source = open(path, "r", encoding="utf-8", errors="ignore")
+        source = _open_log(path)
     try:
         for number, raw in enumerate(source, start=1):
             line = raw.rstrip("\n")
