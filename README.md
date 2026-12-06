@@ -13,7 +13,7 @@ A lightweight command-line tool for quickly analyzing log files. It helps QA eng
 - JSON output and JSON schema output for CI ingestion
 - Configurable summary exit codes
 - Output format presets (text, json, table)
-- UTF-8 tolerant log reading
+- UTF-8 tolerant log reading, including gzipped logs (`app.log.1.gz`)
 - Simple, fast, dependency-free
 
 ## Quick start
