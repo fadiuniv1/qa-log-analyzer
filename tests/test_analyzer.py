@@ -189,6 +189,11 @@ def test_timezone_aware_bounds_do_not_crash():
         os.remove(path)
 
 
+def test_slash_date_with_space_time_is_accepted():
+    parsed = _parse_dt_arg("2026/01/02 13:00:05")
+    assert parsed == datetime(2026, 1, 2, 13, 0, 5)
+
+
 def test_group_line_numbers_are_physical_lines_when_filtered():
     content = (
         "2026-02-16 10:00:00 INFO a\n"
