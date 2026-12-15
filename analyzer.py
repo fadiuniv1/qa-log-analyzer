@@ -67,10 +67,12 @@ def _extract_timestamp(line: str) -> Optional[datetime]:
 
 def _parse_dt_arg(value: str) -> datetime:
     normalized = value.strip()
+    # Normalize the date separators first: `2026/01/02 13:00` must become
+    # `2026-01-02T13:00`, not `2026/01/02T13:00`.
+    if "/" in normalized:
+        normalized = normalized.replace("/", "-")
     if " " in normalized and "T" not in normalized:
         normalized = normalized.replace(" ", "T", 1)
-    if "/" in normalized and "T" not in normalized:
-        normalized = normalized.replace("/", "-")
     parsed = datetime.fromisoformat(normalized)
     # Log timestamps are parsed without a timezone. Convert an aware CLI value
     # to the same local wall clock so the comparison never mixes naive and
